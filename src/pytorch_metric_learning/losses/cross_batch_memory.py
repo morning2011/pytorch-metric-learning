@@ -100,6 +100,9 @@ class CrossBatchMemory(BaseLossWrapper, ModuleWithRecords):
         )
         self.embedding_memory[self.curr_batch_idx] = embeddings.detach()
         self.label_memory[self.curr_batch_idx] = labels.detach()
+        if batch_size == 0:
+            # An empty enqueue leaves the queue position and fill state untouched.
+            return
         prev_queue_idx = self.queue_idx
         self.queue_idx = (self.queue_idx + batch_size) % self.memory_size
         if (not self.has_been_filled) and (self.queue_idx <= prev_queue_idx):
@@ -119,7 +122,7 @@ class CrossBatchMemory(BaseLossWrapper, ModuleWithRecords):
         else:
             indices_tuple = lmu.get_all_pairs_indices(labels, L_mem)
 
-        if do_remove_self_comparisons:
+        if do_remove_self_comparisons and len(self.curr_batch_idx):
             indices_tuple = lmu.remove_self_comparisons(
                 indices_tuple, self.curr_batch_idx, self.memory_size
             )
