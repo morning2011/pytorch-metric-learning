@@ -92,6 +92,13 @@ class CrossBatchMemory(BaseLossWrapper, ModuleWithRecords):
         return loss
 
     def add_to_memory(self, embeddings, labels, batch_size):
+        if batch_size == 0:
+            # A batch with nothing to enqueue must leave the queue exactly as
+            # it was: no slot writes, no cursor move and no fill-state change.
+            # Keep curr_batch_idx empty so self-comparison removal can tell
+            # that this step contributed no queue positions.
+            self.curr_batch_idx = torch.empty(0, dtype=torch.long, device=labels.device)
+            return
         self.curr_batch_idx = (
             torch.arange(
                 self.queue_idx, self.queue_idx + batch_size, device=labels.device
@@ -104,6 +111,23 @@ class CrossBatchMemory(BaseLossWrapper, ModuleWithRecords):
         self.queue_idx = (self.queue_idx + batch_size) % self.memory_size
         if (not self.has_been_filled) and (self.queue_idx <= prev_queue_idx):
             self.has_been_filled = True
+
+    def get_extra_state(self):
+        # The ring cursor and fill flag are part of the queue state and must
+        # survive state_dict checkpoint/restore so a resumed run produces the
+        # exact same losses as an uninterrupted run.
+        return {
+            "queue_idx": int(self.queue_idx),
+            "has_been_filled": bool(self.has_been_filled),
+        }
+
+    def set_extra_state(self, state):
+        if not state:
+            return
+        if "queue_idx" in state:
+            self.queue_idx = int(state["queue_idx"])
+        if "has_been_filled" in state:
+            self.has_been_filled = bool(state["has_been_filled"])
 
     def create_indices_tuple(
         self,
@@ -119,7 +143,7 @@ class CrossBatchMemory(BaseLossWrapper, ModuleWithRecords):
         else:
             indices_tuple = lmu.get_all_pairs_indices(labels, L_mem)
 
-        if do_remove_self_comparisons:
+        if do_remove_self_comparisons and len(self.curr_batch_idx) > 0:
             indices_tuple = lmu.remove_self_comparisons(
                 indices_tuple, self.curr_batch_idx, self.memory_size
             )
